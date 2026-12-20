@@ -2,10 +2,13 @@
 # -*- coding: utf-8 -*-
 """esim_monitor.py — پایش بخش رایگان esimplus.me/temporary-numbers (نسخهٔ GitHub Actions).
 
-هر اجرا: ۲ صفحهٔ لیست را با مرورگر واقعی (undetected-chromedriver زیر Xvfb) می‌خواند؛
-شماره‌های «واقعاً جدید» (افزوده‌شده در ۳ روز اخیر + صندوق کم‌پیام) را با همان فرمت و
-دکمه‌ها به گروه تلگرام می‌فرستد. وضعیت در esim_state.json (کامیت‌شده در ریپو) می‌ماند.
-برای جلوگیری از تکرار با مانیتور اصلی (Railway)، از /api/sms-seen هم استعلام می‌گیرد.
+هر اجرا: ۲ صفحهٔ لیست را با مرورگر واقعی (زیر Xvfb) می‌خواند؛ شماره‌های «واقعاً جدید»
+(افزوده‌شده در ۳ روز اخیر + صندوق کم‌پیام) را با همان فرمت و دکمه‌ها به گروه تلگرام
+می‌فرستد. وضعیت در esim_state.json (کامیت‌شده در ریپو) می‌ماند. برای جلوگیری از تکرار
+با مانیتور اصلی (Railway)، از /api/sms-seen هم استعلام می‌گیرد.
+
+پیام‌های ::error:: / ::warning:: / ::notice:: در بخش «Annotations» صفحه‌ی اجرای GitHub
+ظاهر می‌شوند — حتی بدون ورود به حساب قابل خواندن‌اند.
 
 Env:
   TELEGRAM_BOT_TOKEN  توکن ربات (@Relod_RoBot)
@@ -85,6 +88,12 @@ def log(msg):
     print(f'[esim] {msg}', flush=True)
 
 
+def ann(kind, msg):
+    """گزارش در Annotations صفحهٔ اجرای GitHub (برای همه قابل خواندن)."""
+    print(f'::{kind}::{msg}', flush=True)
+    log(msg)
+
+
 def flag_emoji(cc):
     if not cc or len(cc) != 2:
         return '🌐'
@@ -122,7 +131,7 @@ def tg_send(text, buttons):
         with urllib.request.urlopen(req, timeout=25) as r:
             return json.loads(r.read().decode()).get('ok', False)
     except Exception as ex:
-        log(f'telegram error: {ex}')
+        ann('error', f'telegram error: {ex}')
         return False
 
 
@@ -179,14 +188,38 @@ def sync_mark(num):
 
 
 # ---------------------------------------------------------------- browser
+def _chrome_args():
+    return ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu',
+            '--window-size=1366,900', '--lang=en-US']
+
+
 def open_browser():
-    import undetected_chromedriver as uc
-    opts = uc.ChromeOptions()
-    opts.add_argument('--no-sandbox')
-    opts.add_argument('--disable-dev-shm-usage')
-    opts.add_argument('--window-size=1366,900')
-    opts.add_argument('--lang=en-US')
-    return uc.Chrome(options=opts, headless=False, use_subprocess=False)
+    """مرورگر واقعی؛ اول undetected-chromedriver، در صورت شکست selenium معمولی."""
+    last_err = None
+    try:
+        import undetected_chromedriver as uc
+        opts = uc.ChromeOptions()
+        for a in _chrome_args():
+            opts.add_argument(a)
+        d = uc.Chrome(options=opts, headless=False, use_subprocess=False)
+        ann('notice', 'browser: undetected-chromedriver ok')
+        return d
+    except Exception as ex:
+        last_err = ex
+        ann('warning', f'undetected-chromedriver failed: {ex}')
+    try:
+        from selenium import webdriver
+        from selenium.webdriver.chrome.options import Options
+        opts = Options()
+        for a in _chrome_args():
+            opts.add_argument(a)
+        opts.add_experimental_option('excludeSwitches', ['enable-automation'])
+        d = webdriver.Chrome(options=opts)
+        ann('notice', 'browser: selenium ok')
+        return d
+    except Exception as ex:
+        ann('error', f'browser failed — uc: {last_err} | selenium: {ex}')
+        raise
 
 
 def fetch(driver, url, wait=80):
@@ -244,7 +277,6 @@ def parse(html):
             'num': num, 'cc': cc, 'country': country, 'age': age,
             'box': 'https://esimplus.me' + path,
         })
-    # یکتاسازی با حفظ ترتیب
     seen, uniq = set(), []
     for e in out:
         if e['num'] not in seen:
@@ -272,21 +304,24 @@ def probe_inbox(driver, box_url):
 # ---------------------------------------------------------------- main
 def main():
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_GROUP_ID:
-        log('خطا: TELEGRAM_BOT_TOKEN / TELEGRAM_GROUP_ID تنظیم نشده')
+        ann('error', 'TELEGRAM_BOT_TOKEN / TELEGRAM_GROUP_ID تنظیم نشده (Secrets را چک کن)')
         return 1
+    if not SMS_SYNC_TOKEN:
+        ann('warning', 'SMS_SYNC_TOKEN تنظیم نشده — ضد تکرار با Railway کار نمی‌کند')
     state = load_state()
+    save_state(state)  # فایل وضعیت از همین ابتدا وجود داشته باشد
     first = not state['seeded']
     try:
         driver = open_browser()
     except Exception as ex:
-        log(f'مرورگر باز نشد: {ex}')
-        return 0
+        ann('error', f'مرورگر باز نشد: {ex}')
+        return 1
     announced = 0
     try:
         for page in PAGES:
             html = fetch(driver, page)
             if 'Just a moment' in html or not html:
-                log(f'چالش Cloudflare حل نشد: {page} (دوباره در اجرای بعدی)')
+                ann('warning', f'چالش Cloudflare حل نشد: {page}')
                 continue
             entries = parse(html)
             log(f'{page}: {len(entries)} شماره در لیست')
@@ -309,14 +344,15 @@ def main():
                     continue
                 text = build_message(e['num'], e['cc'], istate, icount)
                 if DRY:
-                    log('[DRY] پیام:\n' + text)
-                    log('[DRY] دکمه‌ها: ' + json.dumps(build_buttons(e['num'], e['box']), ensure_ascii=False))
+                    ann('notice', f'DRY: would send {e["num"]} ({e["cc"]})')
+                    log('پیام:\n' + text)
+                    log('دکمه‌ها: ' + json.dumps(build_buttons(e['num'], e['box']), ensure_ascii=False))
                 else:
                     ok = tg_send(text, build_buttons(e['num'], e['box']))
                     if not ok:
-                        log(f'ارسال نشد: {e["num"]}')
+                        ann('error', f'ارسال تلگرام نشد: {e["num"]}')
                         continue
-                    log(f'sent {e["num"]} ({e["cc"]})')
+                    ann('notice', f'sent {e["num"]} ({e["cc"]})')
                     announced += 1
                     time.sleep(1.2)
                 state['seen'][e['num']] = time.time()
@@ -325,8 +361,8 @@ def main():
         if first:
             state['seeded'] = True
             save_state(state)
-            log(f'خط پایه ثبت شد: {len(state["seen"])} شماره (بی‌صدا)')
-        log(f'پایان اجرا — اعلام‌ها: {announced}')
+            ann('notice', f'خط پایه ثبت شد: {len(state["seen"])} شماره (بی‌صدا)')
+        ann('notice', f'پایان اجرا — اعلام‌ها: {announced}')
     finally:
         try:
             driver.quit()
