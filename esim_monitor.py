@@ -222,14 +222,41 @@ def open_browser():
         raise
 
 
-def fetch(driver, url, wait=80):
+def _try_cf_click(driver):
+    """یک بار تلاش برای کلیک چک‌باکس چالش Cloudflare (اگر iframe‌اش باشد)."""
+    try:
+        frames = driver.find_elements('css selector',
+                                      'iframe[src*="challenges.cloudflare.com"]')
+        if not frames:
+            return
+        driver.switch_to.frame(frames[0])
+        try:
+            cb = driver.find_element('css selector', 'input[type="checkbox"]')
+            cb.click()
+        finally:
+            driver.switch_to.default_content()
+    except Exception:
+        try:
+            driver.switch_to.default_content()
+        except Exception:
+            pass
+
+
+def fetch(driver, url, wait=150, need_pat=r'\badded\b'):
     """رفتن به صفحه و صبر تا چالش Cloudflare باز شود."""
     driver.get(url)
     deadline = time.time() + wait
+    next_click = time.time() + 20
+    clicks = 0
     while time.time() < deadline:
         src = driver.page_source or ''
-        if 'Just a moment' not in src and re.search(r'\badded\b', src, re.I):
+        if 'Just a moment' not in src and re.search(need_pat, src, re.I):
             return src
+        if clicks < 4 and time.time() >= next_click:
+            if _try_cf_click(driver):
+                clicks += 1
+                log(f'cf-checkbox click #{clicks}')
+            next_click = time.time() + 30
         time.sleep(2)
     return driver.page_source or ''
 
@@ -288,7 +315,7 @@ def parse(html):
 def probe_inbox(driver, box_url):
     """شمارش پیام‌های صندوق از صفحه‌ی باکس."""
     try:
-        src = fetch(driver, box_url, wait=60)
+        src = fetch(driver, box_url, wait=90, need_pat=r'message')
         t = re.sub(r'<[^>]+>', ' ', re.sub(r'<script[\s\S]*?</script>', ' ', src))
         t = re.sub(r'\s+', ' ', t)
         if re.search(r'no messages yet', t, re.I):
@@ -310,7 +337,7 @@ def main():
         ann('warning', 'SMS_SYNC_TOKEN تنظیم نشده — ضد تکرار با Railway کار نمی‌کند')
     state = load_state()
     save_state(state)  # فایل وضعیت از همین ابتدا وجود داشته باشد
-    first = not state['seeded']
+    first = not state['seeded'] or not state['seen']  # seen خالی = هنوز خط پایه واقعی نداریم
     try:
         driver = open_browser()
     except Exception as ex:
@@ -321,7 +348,7 @@ def main():
         for page in PAGES:
             html = fetch(driver, page)
             if 'Just a moment' in html or not html:
-                ann('warning', f'چالش Cloudflare حل نشد: {page}')
+                ann('warning', f'چالش Cloudflare حل نشد: {page} | title={driver.title!r} | url={driver.current_url}')
                 continue
             entries = parse(html)
             log(f'{page}: {len(entries)} شماره در لیست')
