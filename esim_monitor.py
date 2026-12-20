@@ -222,6 +222,12 @@ def open_browser():
         raise
 
 
+def _cf_blocked(driver, src):
+    """آیا چالش Cloudflare هنوز فعال است؟ (بر اساس عنوان صفحه، نه متن خام HTML)"""
+    t = (driver.title or '').strip().lower()
+    return (not src) or t.startswith('just a moment') or t.startswith('attention required')
+
+
 def _try_cf_click(driver):
     """یک بار تلاش برای کلیک چک‌باکس چالش Cloudflare (اگر iframe‌اش باشد)."""
     try:
@@ -250,7 +256,7 @@ def fetch(driver, url, wait=150, need_pat=r'\badded\b'):
     clicks = 0
     while time.time() < deadline:
         src = driver.page_source or ''
-        if 'Just a moment' not in src and re.search(need_pat, src, re.I):
+        if not _cf_blocked(driver, src) and re.search(need_pat, src, re.I):
             return src
         if clicks < 4 and time.time() >= next_click:
             if _try_cf_click(driver):
@@ -347,7 +353,11 @@ def main():
     try:
         for page in PAGES:
             html = fetch(driver, page)
-            if 'Just a moment' in html or not html:
+            if _cf_blocked(driver, html):
+                log(f'retry {page}')
+                time.sleep(3)
+                html = fetch(driver, page, wait=90)
+            if _cf_blocked(driver, html):
                 ann('warning', f'چالش Cloudflare حل نشد: {page} | title={driver.title!r} | url={driver.current_url}')
                 continue
             entries = parse(html)
