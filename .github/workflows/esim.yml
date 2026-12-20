@@ -1,1 +1,49 @@
+name: esimplus-monitor
 
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: esim-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install deps
+        run: |
+          pip install -q undetected-chromedriver
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb >/dev/null || true
+
+      - name: Run monitor
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_GROUP_ID: ${{ secrets.TELEGRAM_GROUP_ID }}
+          SMS_SYNC_TOKEN: ${{ secrets.SMS_SYNC_TOKEN }}
+          SMS_SYNC_URL: https://my-premium.loc.cc/api/sms-seen
+          ESIM_DRY: ${{ github.event.inputs.dry || '0' }}
+        run: xvfb-run -a python3 esim_monitor.py
+
+      - name: Save state
+        run: |
+          git config user.name "esim-bot"
+          git config user.email "esim-bot@users.noreply.github.com"
+          git add esim_state.json
+          git diff --cached --quiet || git commit -m "state update [skip ci]"
+          git push || true
